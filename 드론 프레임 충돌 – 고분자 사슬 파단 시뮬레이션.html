@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>드론 프레임 충돌 – 고분자 사슬 파단 시뮬레이션</title>
+<meta name="claude:search" content="플라스틱 드론 프레임이 벽에 부딪힐 때 고분자 사슬이 늘어나다 끊어지는 과정을 보여주는 질량-스프링 시뮬레이션입니다. 충돌 속도와 결합 세기를 슬라이더로 바꿔 다시 충돌시킬 수 있습니다. 분자 모형 물리 실험, 파단 시뮬레이터와 비슷합니다.">
+<style>
+:root{--bg:#eef2f6;--ink:#17222e;--sub:#52627a;--panel:#fff;--line:#c9d3df;--wall:#8995a6;--body:#2d3f55;--relax:#7e93ab;--hot:#e0245e;--cool:#2f7fc4;--weak:#a9b6c6;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#12181f;--ink:#e6edf5;--sub:#9aabc0;--panel:#1a222c;--line:#2c3846;--wall:#4a5668;--body:#5c7596;--relax:#7389a3;--weak:#3d4c5e}}
+:root[data-theme="dark"]{--bg:#12181f;--ink:#e6edf5;--sub:#9aabc0;--panel:#1a222c;--line:#2c3846;--wall:#4a5668;--body:#5c7596;--relax:#7389a3;--weak:#3d4c5e}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 "Pretendard","Noto Sans KR","Apple SD Gothic Neo",system-ui,sans-serif}
+main{max-width:760px;margin:0 auto;padding:20px 16px 32px}
+h1{font-size:21px;margin:0 0 4px;letter-spacing:-.01em}
+p.lead{margin:0 0 14px;color:var(--sub);max-width:60ch}
+canvas{width:100%;height:auto;display:block;background:var(--panel);border:1px solid var(--line);border-radius:10px}
+.stat{display:flex;flex-wrap:wrap;gap:6px 18px;margin:10px 0;font-variant-numeric:tabular-nums}
+.stat b{color:var(--hot)}
+.ctl{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px 18px;margin:12px 0}
+label{display:block;font-size:13px;color:var(--sub)}
+label span{color:var(--ink);font-weight:600}
+input[type=range]{width:100%}
+button{font:inherit;font-weight:600;padding:8px 18px;border-radius:8px;border:0;background:var(--hot);color:#fff;cursor:pointer}
+button:focus-visible,input:focus-visible{outline:2px solid var(--cool);outline-offset:2px}
+.legend{font-size:13px;color:var(--sub);margin-top:12px;max-width:62ch}
+</style>
+</head>
+<body>
+<main>
+<h1>충돌 순간, 고분자 사슬에서 일어나는 일</h1>
+<p class="lead">드론 몸체에 매달린 플라스틱 다리(프레임 단면)가 벽에 걸려 휘어집니다. 휘어진 바깥쪽 사슬은 늘어나다가 한계를 넘으면 끊어집니다.</p>
+<canvas id="cv" width="640" height="440" aria-label="충돌 시뮬레이션"></canvas>
+<div class="stat">
+<div>공유결합(사슬) 끊김 <b id="n0">0</b></div>
+<div>분자간 결합 끊김 <b id="n1">0</b></div>
+<div>최대 사슬 신장률 <b id="ms">0%</b></div>
+</div>
+<div class="ctl">
+<label>충돌 속도 <span id="vv"></span><input id="vel" type="range" min="100" max="600" step="10" value="350"></label>
+<label>사슬이 끊어지는 신장률 <span id="cv1"></span><input id="chainE" type="range" min="5" max="40" step="1" value="20"></label>
+<label>분자간 결합이 끊어지는 신장률 <span id="wv"></span><input id="weakE" type="range" min="3" max="20" step="1" value="8"></label>
+<label>재생 속도 <span id="sv"></span><input id="slow" type="range" min="0.1" max="4" step="0.1" value="1"></label>
+</div>
+<button id="go">다시 충돌</button>
+<label style="display:inline-block;margin-left:14px"><input id="hideWeak" type="checkbox"> 분자간 결합 숨기기</label>
+<p class="legend">왼쪽 아래 상자는 가장 많이 늘어난 사슬을 3배 확대해서 보여줍니다. 굵은 선은 사슬 안의 공유결합, 가는 선은 사슬끼리 붙잡는 약한 결합(분자간 힘)입니다. 색이 회청색 → 붉은색으로 변할수록 많이 늘어난 것이고, 파란색은 눌린 결합입니다. 단순화한 모형이라 수치는 실제 플라스틱 값이 아닙니다.</p>
+</main>
+<script>
+const cv=document.getElementById('cv'),g=cv.getContext('2d');
+const A=14,COLS=5,ROWS=18,WALLX=600,WALLY=130,DT=1/600,BW=150;
+const $=id=>document.getElementById(id);
+let P,B,body,fl,acc,cnt,maxS,tot,lastBr,fr=0;const ZM=3.2;
+function init(){
+ const v=+$('vel').value,ce=$('chainE').value/100,we=$('weakE').value/100;
+ $('vv').textContent=v+' px/s';$('cv1').textContent=Math.round(ce*100)+'%';$('wv').textContent=Math.round(we*100)+'%';$('sv').textContent=$('slow').value+'x';
+ body={x:WALLX-50-BW,vx:v,M:400};P=[];B=[];fl=[];acc=0;lastBr=null;cnt=[0,0];maxS=0;tot=[0,0];
+ for(let r=0;r<ROWS;r++)for(let c=0;c<COLS;c++)P.push({x:0,y:110+r*A,vx:v,vy:0,fx:0,fy:0,an:r==0,off:BW-(COLS-1)*A+c*A});
+ P.forEach(p=>p.x=body.x+p.off);
+ const id=(c,r)=>r*COLS+c,add=(i,j,k,eps,t)=>{const a=P[i],b=P[j];B.push({i,j,k,eps,t,L:Math.hypot(a.x-b.x,a.y-b.y),on:true});tot[t]++};
+ for(let r=0;r<ROWS;r++)for(let c=0;c<COLS;c++){
+  if(r<ROWS-1)add(id(c,r),id(c,r+1),20000,ce,0);
+  if(c<COLS-1)add(id(c,r),id(c+1,r),5000,we,1);
+  if(c<COLS-1&&r<ROWS-1){add(id(c,r),id(c+1,r+1),2500,we,1);add(id(c+1,r),id(c,r+1),2500,we,1)}
+ }
+}
+function step(){
+ for(const p of P){p.fx=0;p.fy=0}
+ for(const b of B){if(!b.on)continue;
+  const p=P[b.i],q=P[b.j],dx=q.x-p.x,dy=q.y-p.y,d=Math.hypot(dx,dy)||1e-6,s=(d-b.L)/b.L;
+  if(s>b.eps){b.on=false;cnt[b.t]++;if(b.t==0)lastBr={b,f:fr};fl.push({x:(p.x+q.x)/2,y:(p.y+q.y)/2,t:0,c:b.t});continue}
+  if(b.t==0&&s>maxS)maxS=s;
+  const nx=dx/d,ny=dy/d,f=b.k*(d-b.L)+6*((q.vx-p.vx)*nx+(q.vy-p.vy)*ny);
+  p.fx+=f*nx;p.fy+=f*ny;q.fx-=f*nx;q.fy-=f*ny;
+ }
+ const R=A*.75;
+ for(let i=0;i<P.length;i++)for(let j=i+1;j<P.length;j++){
+  const p=P[i],q=P[j];if(p.an&&q.an)continue;
+  const dx=q.x-p.x,dy=q.y-p.y;if(Math.abs(dx)>R||Math.abs(dy)>R)continue;
+  const d=Math.hypot(dx,dy);if(d>=R||d<1e-6)continue;
+  const f=6000*(R-d)/d;p.fx-=f*dx;p.fy-=f*dy;q.fx+=f*dx;q.fy+=f*dy;
+ }
+ let F=0;
+ for(const p of P){
+  if(p.y>=WALLY&&p.x>WALLX)p.fx-=40000*(p.x-WALLX)+(p.vx>0?60*p.vx:0);
+  if(p.an){F+=p.fx;continue}
+  p.vx=(p.vx+p.fx*DT)*.9997;p.vy=(p.vy+p.fy*DT)*.9997;p.x+=p.vx*DT;p.y+=p.vy*DT;
+ }
+ body.vx+=F/body.M*DT;body.x+=body.vx*DT;
+ for(const p of P)if(p.an){p.x=body.x+p.off;p.vx=body.vx}
+}
+const css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+function mix(a,b,t){const h=s=>[1,3,5].map(i=>parseInt(s.slice(i,i+2),16));const x=h(a),y=h(b);return 'rgb('+x.map((v,i)=>Math.round(v+(y[i]-v)*t)).join(',')+')'}
+function paint(z){
+ const relax=css('--relax'),hot=css('--hot'),cool=css('--cool'),weak=css('--weak'),hide=$('hideWeak').checked;
+ for(const b of B){if(!b.on||(hide&&b.t==1&&!z))continue;
+  const p=P[b.i],q=P[b.j],s=(Math.hypot(q.x-p.x,q.y-p.y)-b.L)/b.L;
+  let col;
+  if(s<-0.03)col=cool;else if(s<=0)col=b.t?weak:relax;else col=mix(b.t?weak:relax,hot,Math.min(1,s/b.eps));
+  const w=b.t?(z?1.8:1):(z?5:2.6);
+  g.strokeStyle=col;g.lineWidth=z?w/ZM:w;g.beginPath();g.moveTo(p.x,p.y);g.lineTo(q.x,q.y);g.stroke();
+ }
+ g.fillStyle=css('--ink');
+ for(const p of P){g.beginPath();g.arc(p.x,p.y,(p.an&&!z)?0:(z?6/ZM:2.4),0,6.3);g.fill()}
+}
+function pickFocus(){
+ if(lastBr&&fr-lastBr.f<100)return lastBr.b;
+ let best=null,bs=0.01;
+ for(const b of B)if(b.on&&b.t==0){const p=P[b.i],q=P[b.j],s=(Math.hypot(q.x-p.x,q.y-p.y)-b.L)/b.L;if(s>bs){bs=s;best=b}}
+ return best;
+}
+function draw(){
+ g.clearRect(0,0,640,440);
+ const relax=css('--relax'),hot=css('--hot'),cool=css('--cool'),weak=css('--weak'),hide=$('hideWeak').checked;
+ g.fillStyle=css('--wall');g.fillRect(WALLX,WALLY,40,310);
+ g.strokeStyle=css('--panel');g.lineWidth=1;g.beginPath();
+ for(let y=WALLY+10;y<440;y+=14){g.moveTo(WALLX,y);g.lineTo(640,y-10)}g.stroke();
+ g.fillStyle=css('--body');g.beginPath();g.roundRect(body.x,40,BW,70,8);g.fill();
+ g.fillStyle=css('--panel');g.font='13px sans-serif';g.fillText('드론 몸체',body.x+12,80);
+ paint(false);
+ g.font='12px sans-serif';g.fillStyle=css('--panel');g.fillText('벽',WALLX+8,WALLY+22);
+ const la=P[9*COLS],lc=P[9*COLS+COLS-1];
+ g.fillStyle=css('--sub');g.textAlign='right';g.fillText('늘어남',la.x-10,la.y+4);g.textAlign='left';g.fillText('눌림',lc.x+8,lc.y+4);
+ const bx0=12,by0=196,bw=252,bh=232,fb=pickFocus();
+ g.fillStyle=css('--panel');g.fillRect(bx0,by0,bw,bh);
+ if(fb){
+  const p=P[fb.i],q=P[fb.j],mx=(p.x+q.x)/2,my=(p.y+q.y)/2,s=(Math.hypot(q.x-p.x,q.y-p.y)-fb.L)/fb.L;
+  g.setLineDash([4,4]);g.strokeStyle=css('--sub');g.lineWidth=1;g.beginPath();g.moveTo(mx,my);g.lineTo(bx0+bw,by0+bh/2);g.stroke();g.setLineDash([]);
+  g.strokeStyle=hot;g.lineWidth=1.8;g.beginPath();g.arc(mx,my,20,0,6.3);g.stroke();
+  g.save();g.beginPath();g.rect(bx0,by0+22,bw,bh-62);g.clip();
+  g.translate(bx0+bw/2,by0+22+(bh-62)/2);g.scale(ZM,ZM);g.translate(-mx,-my);paint(true);g.restore();
+  g.fillStyle=css('--ink');g.font='600 12px sans-serif';g.fillText('확대: 가장 많이 늘어난 사슬',bx0+10,by0+16);
+  g.font='12px sans-serif';
+  if(fb.on){g.fillStyle=css('--sub');g.fillText('결합 길이 +'+Math.round(s*100)+'% / 한계 '+Math.round(fb.eps*100)+'%',bx0+10,by0+bh-26);
+   g.fillStyle=css('--line');g.fillRect(bx0+10,by0+bh-16,bw-20,6);g.fillStyle=hot;g.fillRect(bx0+10,by0+bh-16,(bw-20)*Math.min(1,Math.max(0,s/fb.eps)),6)}
+  else{g.fillStyle=hot;g.font='600 12px sans-serif';g.fillText('결합이 끊어졌어요',bx0+10,by0+bh-14)}
+ }else{g.fillStyle=css('--sub');g.font='12px sans-serif';g.fillText('충돌하면 가장 많이 늘어난 사슬을',bx0+14,by0+100);g.fillText('여기에 3배 확대해서 보여줘요',bx0+14,by0+120)}
+ g.strokeStyle=css('--line');g.lineWidth=1;g.strokeRect(bx0,by0,bw,bh);
+ fl=fl.filter(f=>f.t<22);
+ for(const f of fl){f.t++;g.strokeStyle=f.c?'#e8a317':hot;g.globalAlpha=1-f.t/22;g.lineWidth=2;g.beginPath();g.arc(f.x,f.y,3+f.t*.8,0,6.3);g.stroke();g.globalAlpha=1}
+ $('n0').textContent=cnt[0]+' / '+tot[0];$('n1').textContent=cnt[1]+' / '+tot[1];$('ms').textContent=Math.round(maxS*100)+'%';
+}
+function loop(){
+ fr++;acc+=+$('slow').value;
+ while(acc>=1){step();acc--}
+ draw();requestAnimationFrame(loop);
+}
+['vel','chainE','weakE','slow'].forEach(i=>$(i).addEventListener('input',()=>{if(i=='slow')$('sv').textContent=$('slow').value+'x';else init()}));
+$('go').onclick=init;
+init();loop();
+</script>
+</body>
+</html>
